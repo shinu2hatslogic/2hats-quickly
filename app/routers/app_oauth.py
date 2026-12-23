@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
+    cookie_secure,
     create_access_token,
     create_refresh_token,
     is_setup_complete,
@@ -359,14 +360,15 @@ async def _resolve_user_and_login(
     jwt_access = create_access_token(user.id, user.role)
     jwt_refresh = create_refresh_token(user.id, user.role)
 
+    secure = cookie_secure()
     response.set_cookie(
         key="refresh_token", value=jwt_refresh,
-        httponly=True, secure=True, samesite="lax",
+        httponly=True, secure=secure, samesite="lax",
         max_age=7 * 24 * 60 * 60, path="/api/auth",
     )
     response.set_cookie(
         key="access_token", value=jwt_access,
-        httponly=True, secure=True, samesite="lax",
+        httponly=True, secure=secure, samesite="lax",
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/",
     )
 

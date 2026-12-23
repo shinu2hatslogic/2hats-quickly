@@ -213,6 +213,36 @@ def test_login_by_username_or_email(client, identifier):
     assert "refresh_token" in resp.cookies
 
 
+def test_login_cookies_omit_secure_on_http_base_url(client, monkeypatch):
+    monkeypatch.setenv("BASE_URL", "http://2hats-quickly.test")
+    monkeypatch.setattr(settings, "base_url", "http://2hats-quickly.test")
+    assert _register(client, setup_code=SETUP_CODE_RAW).status_code == 201
+
+    resp = client.post(
+        "/api/auth/login",
+        json={"username": "firstadmin", "password": "Password1"},
+    )
+    assert resp.status_code == 200, resp.text
+    cookies = resp.headers.get_list("set-cookie")
+    assert cookies
+    assert all("secure" not in cookie.lower() for cookie in cookies)
+
+
+def test_login_cookies_keep_secure_on_https_base_url(client, monkeypatch):
+    monkeypatch.setenv("BASE_URL", "https://quickly.example")
+    monkeypatch.setattr(settings, "base_url", "https://quickly.example")
+    assert _register(client, setup_code=SETUP_CODE_RAW).status_code == 201
+
+    resp = client.post(
+        "/api/auth/login",
+        json={"username": "firstadmin", "password": "Password1"},
+    )
+    assert resp.status_code == 200, resp.text
+    cookies = resp.headers.get_list("set-cookie")
+    assert cookies
+    assert all("secure" in cookie.lower() for cookie in cookies)
+
+
 def test_login_wrong_password_is_generic_401(client):
     assert _register(client, setup_code=SETUP_CODE_RAW).status_code == 201
     resp = client.post(

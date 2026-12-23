@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
+    cookie_secure,
     create_access_token,
     create_refresh_token,
     decode_token,
@@ -506,11 +507,12 @@ async def login(
     refresh_token = create_refresh_token(user.id, user.role)
 
     # Set httpOnly cookie for the refresh token scoped to the auth prefix
+    secure = cookie_secure(request)
     response.set_cookie(
         key="refresh_token",
         value=refresh_token,
         httponly=True,
-        secure=True,
+        secure=secure,
         samesite="lax",
         max_age=7 * 24 * 60 * 60,  # 7 days
         path="/api/auth",
@@ -522,7 +524,7 @@ async def login(
         key="access_token",
         value=access_token,
         httponly=True,
-        secure=True,
+        secure=secure,
         samesite="lax",
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         path="/",
@@ -551,11 +553,12 @@ async def refresh_token(request: Request, response: Response, db: AsyncSession =
     new_access = create_access_token(user.id, user.role)
     new_refresh = create_refresh_token(user.id, user.role)
 
+    secure = cookie_secure(request)
     response.set_cookie(
         key="refresh_token",
         value=new_refresh,
         httponly=True,
-        secure=True,
+        secure=secure,
         samesite="lax",
         max_age=7 * 24 * 60 * 60,
         path="/api/auth",
@@ -566,7 +569,7 @@ async def refresh_token(request: Request, response: Response, db: AsyncSession =
         key="access_token",
         value=new_access,
         httponly=True,
-        secure=True,
+        secure=secure,
         samesite="lax",
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         path="/",

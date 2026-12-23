@@ -47,6 +47,29 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 REFRESH_TOKEN_EXPIRE_DAYS = 7
 
+
+def cookie_secure(request: Request | None = None) -> bool:
+    """Whether auth cookies should use the Secure flag.
+
+    Browsers refuse to store Secure cookies on plain HTTP. Local installs such
+    as ``http://2hats-quickly.test`` must omit Secure, otherwise login succeeds
+    and the next page load is treated as logged out. Prefer ``BASE_URL`` because
+    that is the URL the browser actually opens; fall back to the request scheme
+    when the public URL is unset.
+    """
+    from app.settings_manager import settings
+
+    base = (os.getenv("BASE_URL") or getattr(settings, "base_url", "") or "").strip().lower()
+    if base.startswith("https://"):
+        return True
+    if base.startswith("http://"):
+        return False
+    if request is not None:
+        forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        scheme = forwarded or (request.url.scheme or "").lower()
+        return scheme == "https"
+    return False
+
 # ---------------------------------------------------------------------------
 # Password hashing (bcrypt directly – passlib is unmaintained and breaks on bcrypt>=4)
 # ---------------------------------------------------------------------------
