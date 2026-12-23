@@ -109,10 +109,11 @@ If this saves you money, please consider dropping a ⭐ — it helps others find
 
 > Up and running in under 5 minutes with automatic HTTPS. Railway has a free tier.
 
-1. Create a new project on [Railway](https://railway.com) → **Deploy a Docker image** → `azowail/quickly:latest`
-2. Add a **PostgreSQL** database plugin — Railway injects `DATABASE_URL` automatically
-3. Set your environment variables (see [Environment Variables](#environment-variables) below)
-4. Deploy — Railway provides a public HTTPS URL automatically
+1. Push this repository to GitHub
+2. Create a new project on [Railway](https://railway.com) → **Deploy from GitHub repo** → `shinu2hatslogic/2hats-quickly`
+3. Add a **PostgreSQL** database and set `DATABASE_URL=${{Postgres.DATABASE_URL}}`
+4. Generate a public domain, then set `BASE_URL` to that HTTPS URL
+5. Deploy — Railway builds the included `Dockerfile` and provides HTTPS automatically
 
 → [Full Railway walkthrough](docs/INSTALL.md#option-a-railway--paas-no-server-needed)
 

@@ -341,6 +341,22 @@ app.mount(
 if (BASE_DIR / "static").exists():
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+
+@app.get("/health")
+async def healthcheck():
+    """Unauthenticated readiness probe for Docker and Railway health checks."""
+    from sqlalchemy import text
+    from app.database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+    except Exception:
+        logging.getLogger("quickly").exception("Health check could not reach the database")
+        return JSONResponse({"status": "error"}, status_code=503)
+    return {"status": "ok"}
+
+
 @app.get("/api/status")
 async def api_status(request: Request, user=Depends(_auth_dep)):
     """Schedule and send-job status so you can verify the worker is running."""

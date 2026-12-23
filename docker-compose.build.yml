@@ -1,0 +1,45 @@
+# Build this repository's Dockerfile and run it with Postgres.
+# Use this to test the same image Railway will build from GitHub.
+#
+#   cp .env.example .env
+#   docker compose -f docker-compose.build.yml up --build
+
+name: quickly-build
+
+services:
+  db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: quickly
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://postgres:postgres@db:5432/quickly"
+      QUICKLY_LOCAL_DISK_BACKUPS: "1"
+      QUICKLY_PREBUILT_IMAGE: "1"
+      PORT: "8000"
+    volumes:
+      - ./backups:/app/backups
+
+volumes:
+  pgdata:

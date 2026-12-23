@@ -44,44 +44,84 @@
 
 > **Best for:** Getting a running instance as fast as possible without managing any infrastructure. Railway has a free tier and provisions HTTPS automatically.
 
+This repository already contains a production `Dockerfile`. Railway builds that file, injects `PORT`, and Quickly listens on it. `railway.json` tells Railway to use the Dockerfile and to wait for `GET /health` before switching traffic.
+
 ### What you'll need
 
-- A [Railway](https://railway.com/) account (or Render, Fly.io, etc.)
+- A [Railway](https://railway.com/) account
+- This code pushed to GitHub (`https://github.com/shinu2hatslogic/2hats-quickly`)
 - Google OAuth credentials (if you want Gmail inboxes) — you'll set these up in [Step 3A](#step-3a-connect-gmail-inboxes)
 - Microsoft OAuth credentials (if you want Office 365 inboxes) — you'll set these up in [Step 3B](#step-3b-connect-office-365--outlook-inboxes)
 
-> **Note:** You need at least one of Google or Microsoft credentials for the app to be functional. You don't need both.
+> **Note:** You need at least one of Google, Microsoft, or SMTP credentials for the app to send mail. You don't need all of them.
+
+### Optional: test the same image locally first
+
+Docker is required for this check. It is not required on your laptop for the Railway deploy itself.
+
+```bash
+cp .env.example .env
+# Set BASE_URL=http://localhost:8000 in .env
+docker compose -f docker-compose.build.yml up --build
+```
+
+Open `http://localhost:8000`. Stop with `Ctrl+C`, then `docker compose -f docker-compose.build.yml down`.
 
 ### Steps
 
-**1. Create a new project and deploy from Docker Hub.**
+**1. Push the latest code to GitHub.**
 
-In Railway: **New Project → Deploy a Docker image**
+Railway deploys from the GitHub repository. Commit and push the Dockerfile, `railway.json`, and any app changes before creating the service.
 
-- Image: `azowail/quickly:latest`
+**2. Create a Railway project from the GitHub repo.**
 
-**2. Add a PostgreSQL database.**
+In Railway: **New Project → Deploy from GitHub repo** → select `shinu2hatslogic/2hats-quickly`.
 
-In your Railway project, click **+ New → Database → Add PostgreSQL**.
+Railway detects the root `Dockerfile` and builds it. The first build can take several minutes because it compiles the frontend and installs Python dependencies.
 
-Railway automatically injects `DATABASE_URL` as an environment variable — Quickly picks this up with no extra configuration.
+**3. Add a PostgreSQL database.**
 
-**3. Set your environment variables.**
+In the Railway project canvas, click **+ New → Database → Add PostgreSQL**.
 
-In your Railway service, go to **Variables** and add:
+**4. Connect the app to Postgres.**
+
+Open the Quickly service → **Variables**:
+
+- Click **Add Reference** (or **New Variable**)
+- Set `DATABASE_URL` to `${{Postgres.DATABASE_URL}}`
+
+Quickly rewrites Railway's `postgresql://` / `postgres://` URL to the async driver automatically. Do not paste a local `localhost` database URL.
+
+**5. Generate a public HTTPS domain.**
+
+Open the Quickly service → **Settings → Networking → Public Networking → Generate Domain**.
+
+Copy the URL, for example `https://quickly-production.up.railway.app`.
+
+**6. Set the required environment variables.**
+
+Still in the Quickly service **Variables** tab, add:
 
 ```env
 BASE_URL=https://<your-railway-domain>.up.railway.app
+CORS_ORIGINS=https://<your-railway-domain>.up.railway.app
+QUICKLY_MODE=production
+QUICKLY_SECRET_KEY=<run: python3 -c "import secrets; print(secrets.token_urlsafe(64))">
+QUICKLY_ENCRYPTION_KEY=<run: python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())">
+QUICKLY_TELEMETRY=false
+QUICKLY_NOTICES=false
 ```
 
-If you already have your Google credentials (see [Step 3A](#step-3a-connect-gmail-inboxes) for how to get them):
+`BASE_URL` must match the public HTTPS URL exactly, including `https://` and with no trailing slash. Quickly uses it for login cookies, OAuth redirects, and tracking links.
+
+If you already have Google credentials (see [Step 3A](#step-3a-connect-gmail-inboxes)):
 
 ```env
 GOOGLE_CLIENT_ID=<your-google-client-id>
 GOOGLE_CLIENT_SECRET=<your-google-client-secret>
 ```
 
-If you already have your Microsoft credentials (see [Step 3B](#step-3b-connect-office-365--outlook-inboxes) for how to get them):
+If you already have Microsoft credentials (see [Step 3B](#step-3b-connect-office-365--outlook-inboxes)):
 
 ```env
 OFFICE365_CLIENT_ID=<your-client-id>
@@ -89,15 +129,42 @@ OFFICE365_CLIENT_SECRET=<your-client-secret>
 OFFICE365_TENANT_ID=common
 ```
 
-**4. Deploy.**
+In Google or Microsoft OAuth settings, add this authorized redirect URI after the domain exists:
 
-Railway deploys automatically when you save variables. The Docker image pull takes about 1–2 minutes.
+```text
+https://<your-railway-domain>.up.railway.app/oauth/google/callback
+https://<your-railway-domain>.up.railway.app/oauth/app/google/callback
+https://<your-railway-domain>.up.railway.app/oauth/office365/callback
+https://<your-railway-domain>.up.railway.app/oauth/app/microsoft/callback
+```
 
-**5. Confirm your public URL.**
+Use the callback path shown in Quickly's inbox setup if it differs.
 
-In the Railway dashboard, go to **Settings → Domains** and copy the generated URL (e.g. `https://quickly-production.up.railway.app`). If this differs from the `BASE_URL` you set above, update `BASE_URL` to match exactly, then redeploy.
+**7. Confirm health check and deploy.**
 
-**6. Custom tracking hostname (optional).** The prebuilt image is meant to use [**Quickly Beacon**](#quickly-beacon-recommended-custom-tracking-hostnames) on a separate URL for `track.yourbrand.com`–style links. Run Beacon there, paste its setup URL under **Inboxes → Connect Beacon**. You do not CNAME a tracking host directly to Railway’s Quickly service for that workflow.
+`railway.json` already sets the health check path to `/health`. If the dashboard is empty, set **Settings → Healthcheck Path** to `/health`.
+
+Railway redeploys after variable changes. Wait until the deploy is **Active**. Then open:
+
+```text
+https://<your-railway-domain>.up.railway.app/health
+```
+
+You should see `{"status":"ok"}`.
+
+**8. Get the first-run setup code.**
+
+Open the Quickly service → **Deployments → View logs** and find:
+
+```text
+[quickly.setup] Setup code: XXXX-XXXX
+```
+
+Open the public URL, enter that setup code, and create the first admin account.
+
+**9. Custom tracking hostname (optional).** Use [**Quickly Beacon**](#quickly-beacon-recommended-custom-tracking-hostnames) on a separate URL for `track.yourbrand.com`–style links. Run Beacon there, paste its setup URL under **Inboxes → Connect Beacon**. You do not CNAME a tracking host directly to Railway’s Quickly service for that workflow.
+
+**10. Later updates.** Push to the GitHub branch Railway is watching. Railway rebuilds the Dockerfile and deploys again. Postgres data stays in the Railway database service.
 
 ---
 

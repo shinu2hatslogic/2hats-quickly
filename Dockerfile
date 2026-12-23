@@ -35,6 +35,7 @@ COPY app/ ./app/
 COPY smoke_test/ ./smoke_test/
 # maintenance scripts (e.g. encrypt_secret.py for headless credential updates)
 COPY scripts/ ./scripts/
+RUN chmod +x ./scripts/docker-entrypoint.sh
 COPY README.md ./
 # copy anything else the application might need (templates, etc.).
 # the `static` folder is optional; we create an empty directory in the repo
@@ -46,7 +47,8 @@ COPY static/ ./static/
 # `app.main` can mount /assets and serve index.html
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-# expose the port our FastAPI server listens on
+# Railway overrides this with PORT at runtime. 8000 remains the local default.
+ENV PORT=8000
 EXPOSE 8000
 
 # Release builds pass the tag (for example v2.4.0) as a build argument.  The
@@ -66,6 +68,10 @@ ENV QUICKLY_MODE=production
 # and host-Caddy stacks set QUICKLY_PREBUILT_IMAGE=0 (or QUICKLY_TRACKING_CNAME_UI=1).
 ENV QUICKLY_PREBUILT_IMAGE=1
 
-# default command; environment variables (DATABASE_URL etc.) are supplied
-# at runtime rather than baked into the image
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# python:slim has no curl; probe /health with the stdlib instead.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+  CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('PORT', '8000'), timeout=4)"
+
+# default command; environment variables (DATABASE_URL, PORT, etc.) are
+# supplied at runtime rather than baked into the image
+CMD ["./scripts/docker-entrypoint.sh"]
