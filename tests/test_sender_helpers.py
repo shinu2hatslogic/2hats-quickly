@@ -1,7 +1,13 @@
 from types import SimpleNamespace
 import random
 
-from app.sender import _build_email_message, render_body, get_lead_data, RenderContext
+from app.sender import (
+    _build_email_message,
+    analyze_templates,
+    render_body,
+    get_lead_data,
+    RenderContext,
+)
 
 
 def test_render_body_replaces_known_placeholders_and_leaves_unknown():
@@ -137,6 +143,52 @@ def test_random_cache_is_scoped_per_option_list():
     assert ctx.choose(["a", "b"]) == first
     # Different options -> independent roll.
     assert ctx.choose(["x", "y", "z"]) != first
+
+
+def test_analyze_templates_accepts_valid_random_syntax():
+    result = analyze_templates(
+        "{{random: Hi | Hello}}",
+        "Body {{random: Hi {{name}} | Hey there}}",
+    )
+    assert result["warnings"] == []
+    assert result["variation_count"] == 4
+    assert result["variation_count_capped"] is False
+
+
+def test_analyze_templates_counts_shared_placeholder_once():
+    result = analyze_templates(
+        "{{random: Alpha | Beta}}",
+        "<p>{{random: Alpha | Beta}}</p>",
+    )
+    assert result["variation_count"] == 2
+
+
+def test_analyze_templates_counts_nested_random_as_sum():
+    result = analyze_templates("{{random: {{random: A | B}} | C}}")
+    assert result["variation_count"] == 3
+
+
+def test_analyze_templates_warns_on_missing_colon_syntax():
+    result = analyze_templates("{{RANDOM | Hi | Hello}}")
+    codes = {w["code"] for w in result["warnings"]}
+    assert "random_syntax" in codes
+    # Existing renderer still leaves the unknown token unchanged.
+    assert render_body("{{RANDOM | Hi | Hello}}", {}) == "{{RANDOM | Hi | Hello}}"
+
+
+def test_analyze_templates_warns_on_classic_braces_and_empty_random():
+    classic = analyze_templates("{Hi|Hello}")
+    assert any(w["code"] == "classic_spintax" for w in classic["warnings"])
+    empty = analyze_templates("{{random:  |  }}")
+    assert any(w["code"] == "empty_random" for w in empty["warnings"])
+    unbalanced = analyze_templates("{{random: a | b")
+    assert any(w["code"] == "unbalanced" for w in unbalanced["warnings"])
+
+
+def test_analyze_templates_does_not_flag_plain_variables():
+    result = analyze_templates("Hi {{name}}, welcome to {{company}}")
+    assert result["warnings"] == []
+    assert result["variation_count"] == 1
 
 
 def test_get_lead_data_includes_custom_data_and_defaults():

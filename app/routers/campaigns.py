@@ -1830,6 +1830,9 @@ class PreviewRequest(BaseModel):
     subject_override: str | None = None
     body_override: str | None = None
     is_html_override: bool | None = None
+    # Extra independent spins for the preview UI. Default 1 keeps the original
+    # single-render response shape; extra fields are additive.
+    spin_count: int = 1
 
 
 @router.post("/{campaign_id}/preview")
@@ -1880,7 +1883,7 @@ async def preview_email(
         preview_is_html = bool(variant.is_html) if variant.is_html is not None else bool(seq.is_html)
         variant_label = variant.label or "Variant"
 
-    from app.sender import render_body, get_lead_data, RenderContext
+    from app.sender import analyze_templates, render_body, get_lead_data, RenderContext
 
     # Build substitution data – fall back to placeholder strings when no lead given.
     lead_data: dict = {"name": "{{name}}", "email": "{{email}}"}
@@ -1890,43 +1893,70 @@ async def preview_email(
         if lead:
             lead_data = get_lead_data(lead)
 
-    render_ctx = RenderContext()  # same {{random: ...}} pick across subject + body
-    rendered_body = render_body(preview_body, lead_data, context=render_ctx)
-    rendered_subject = render_body(preview_subject, lead_data, context=render_ctx)
+    def _render_preview_spin() -> tuple[str, str, str | None]:
+        render_ctx = RenderContext()  # same {{random: ...}} pick across subject + body
+        rendered_body = render_body(preview_body, lead_data, context=render_ctx)
+        rendered_subject = render_body(preview_subject, lead_data, context=render_ctx)
 
-    # Normalise HTML exactly as the send path does so the preview is identical
-    # to the delivered email.
-    if preview_is_html:
-        rendered_body = normalize_email_html(rendered_body)
+        # Normalise HTML exactly as the send path does so the preview is identical
+        # to the delivered email.
+        if preview_is_html:
+            rendered_body = normalize_email_html(rendered_body)
 
-    # For HTML sequences inject tracking with a placeholder log id so that
-    # tracking URLs look realistic (they won't resolve until a real send).
-    tracking_urls_note = None
-    if preview_is_html and (campaign.track_clicks or campaign.track_opens):
-        try:
-            from app.settings_manager import settings as app_settings
-            from app.tracking import inject_tracking_html
-            tracking_base = (app_settings.tracking_base_url or "").rstrip("/")
-            if tracking_base:
-                rendered_body, _pairs = inject_tracking_html(
-                    rendered_body,
-                    email_log_id=0,
-                    tracking_base=tracking_base,
-                    track_opens=campaign.track_opens,
-                    track_clicks=campaign.track_clicks,
-                )
-                tracking_urls_note = "Tracking URLs use placeholder log id=0 (preview only)"
-        except Exception:
-            pass  # non-fatal; show untracked version
+        # For HTML sequences inject tracking with a placeholder log id so that
+        # tracking URLs look realistic (they won't resolve until a real send).
+        tracking_urls_note = None
+        if preview_is_html and (campaign.track_clicks or campaign.track_opens):
+            try:
+                from app.settings_manager import settings as app_settings
+                from app.tracking import inject_tracking_html
+                tracking_base = (app_settings.tracking_base_url or "").rstrip("/")
+                if tracking_base:
+                    rendered_body, _pairs = inject_tracking_html(
+                        rendered_body,
+                        email_log_id=0,
+                        tracking_base=tracking_base,
+                        track_opens=campaign.track_opens,
+                        track_clicks=campaign.track_clicks,
+                    )
+                    tracking_urls_note = "Tracking URLs use placeholder log id=0 (preview only)"
+            except Exception:
+                pass  # non-fatal; show untracked version
+        return rendered_subject, rendered_body, tracking_urls_note
 
-    return {
+    rendered_subject, rendered_body, tracking_urls_note = _render_preview_spin()
+    analysis = analyze_templates(preview_subject, preview_body)
+    spin_count = max(1, min(int(data.spin_count or 1), 8))
+
+    payload = {
         "subject": rendered_subject,
         "body": rendered_body,
         "is_html": preview_is_html,
         "sequence_position": seq.position,
         "variant_label": variant_label,
         "tracking_note": tracking_urls_note,
+        "warnings": analysis["warnings"],
+        "variation_count": analysis["variation_count"],
+        "variation_count_capped": analysis["variation_count_capped"],
     }
+    if spin_count > 1:
+        spins = [{"subject": rendered_subject, "body": rendered_body}]
+        seen = {(rendered_subject, rendered_body)}
+        attempts = 0
+        max_attempts = spin_count * 6
+        while len(spins) < spin_count and attempts < max_attempts:
+            attempts += 1
+            spin_subject, spin_body, spin_note = _render_preview_spin()
+            if spin_note and not tracking_urls_note:
+                tracking_urls_note = spin_note
+                payload["tracking_note"] = tracking_urls_note
+            key = (spin_subject, spin_body)
+            if key in seen:
+                continue
+            seen.add(key)
+            spins.append({"subject": spin_subject, "body": spin_body})
+        payload["spins"] = spins
+    return payload
 
 
 class TestEmailRequest(BaseModel):

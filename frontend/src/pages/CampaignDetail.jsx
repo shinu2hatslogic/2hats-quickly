@@ -16,6 +16,7 @@ import {
   formatTimeKey,
   normalizeTimeZone,
 } from '../utils/datetime';
+import { analyzeTemplates } from '../utils/spintax';
 import ReactQuill from 'react-quill';
 import 'react-quill/dist/quill.snow.css';
 import {
@@ -2486,35 +2487,61 @@ function VariablesGuide() {
     { v: '{{unsubscribe_link}}', hint: 'One-click unsubscribe URL' },
     {
       v: '{{random: a | b}}',
-      hint: 'One option is picked at random per email. Options can include variables, e.g. {{random: Hi {{name}} | Hey there}}',
+      hint: 'One option is picked at random per email. Keep the colon after random. Options can include variables, e.g. {{random: Hi {{name}} | Hey there}}',
     },
   ];
 
   return (
-    <p className="mt-1 text-xs text-gray-500 flex flex-wrap items-center gap-1">
-      <span>Variables:</span>
-      {VARIABLES.map(({ v, hint }) => (
-        <span key={v} className="relative inline-flex items-center">
-          <code
-            className="px-1 bg-gray-100 rounded cursor-pointer hover:bg-teal-100 transition-colors select-none"
-            title={`${hint} · click to copy`}
-            onClick={() => copyVar(v)}
-          >
-            {v}
-          </code>
-          {copiedVar === v && (
-            <span className="absolute -top-6 left-1/2 -translate-x-1/2 bg-gray-800 text-white text-xs rounded px-1.5 py-0.5 whitespace-nowrap pointer-events-none z-10 animate-pulse">
-              Copied!
-            </span>
-          )}
-        </span>
-      ))}
-      <span className="text-gray-400">+ custom fields like <code className="px-1 bg-gray-100 rounded">{'{{company}}'}</code></span>
-    </p>
+    <div className="mt-1 space-y-1">
+      <p className="text-xs text-gray-500 flex flex-wrap items-center gap-1">
+        <span>Variables:</span>
+        {VARIABLES.map(({ v, hint }) => (
+          <span key={v} className="relative inline-flex items-center">
+            <code
+              className="px-1 bg-gray-100 rounded cursor-pointer hover:bg-teal-100 transition-colors select-none"
+              title={`${hint} · click to copy`}
+              onClick={() => copyVar(v)}
+            >
+              {v}
+            </code>
+            {copiedVar === v && (
+              <span className="absolute -top-6 left-1/2 -translate-x-1/2 bg-gray-800 text-white text-xs rounded px-1.5 py-0.5 whitespace-nowrap pointer-events-none z-10 animate-pulse">
+                Copied!
+              </span>
+            )}
+          </span>
+        ))}
+        <span className="text-gray-400">+ custom fields like <code className="px-1 bg-gray-100 rounded">{'{{company}}'}</code></span>
+      </p>
+      <p className="text-xs text-gray-400">
+        Spintax form: <code className="px-1 bg-gray-100 rounded">{'{{random: Hi | Hello | Hey}}'}</code>
+        . Use a colon after <code className="px-1 bg-gray-100 rounded">random</code> and separate options with <code className="px-1 bg-gray-100 rounded">|</code>.
+      </p>
+    </div>
   );
 }
 
-function SequenceBodyEditor({ value, onChange, isHtml, onIsHtmlChange, previewText, onPreviewTextChange, isFirstSequence, campaign, required }) {
+function TemplateHints({ texts }) {
+  const analysis = useMemo(() => analyzeTemplates(...(texts || [])), [texts]);
+  if (!analysis.warnings.length && analysis.variation_count <= 1) return null;
+  return (
+    <div className="mt-2 space-y-1">
+      {analysis.variation_count > 1 && (
+        <p className="text-xs text-teal-700 bg-teal-50 border border-teal-100 rounded px-2 py-1">
+          {analysis.variation_count_capped ? 'More than ' : ''}
+          {analysis.variation_count} possible wording{analysis.variation_count === 1 ? '' : 's'} from random options.
+        </p>
+      )}
+      {analysis.warnings.map((warning) => (
+        <p key={`${warning.code}-${warning.message}`} className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+          {warning.message}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function SequenceBodyEditor({ value, onChange, isHtml, onIsHtmlChange, previewText, onPreviewTextChange, isFirstSequence, campaign, required, extraTexts = [] }) {
   const notify = useNotify();
 
   const forcePlainAll   = campaign?.send_all_as_text;
@@ -2586,6 +2613,7 @@ function SequenceBodyEditor({ value, onChange, isHtml, onIsHtmlChange, previewTe
         </div>
       )}
       <VariablesGuide />
+      <TemplateHints texts={[value, previewText, ...extraTexts]} />
     </div>
   );
 }
@@ -2594,6 +2622,7 @@ function SequenceBodyEditor({ value, onChange, isHtml, onIsHtmlChange, previewTe
 function PreviewModal({ sequence, campaignId, leads, onClose, variant = null, editingOverride = null }) {
   const [leadId,    setLeadId]    = useState(leads[0]?.lead_id ?? '');
   const [preview,   setPreview]   = useState(null);
+  const [spinIdx,   setSpinIdx]   = useState(0);
   const [loading,   setLoading]   = useState(false);
   const [err,       setErr]       = useState(null);
   const [testEmail, setTestEmail] = useState('');
@@ -2613,6 +2642,7 @@ function PreviewModal({ sequence, campaignId, leads, onClose, variant = null, ed
       const data = await api.post(`/campaigns/${campaignId}/preview`, {
         sequence_id: sequence.id,
         lead_id: leadId ? Number(leadId) : null,
+        spin_count: 5,
         ...(variant ? { variant_id: variant.id } : {}),
         ...(editingOverride ? {
           subject_override: editingOverride.subject ?? null,
@@ -2621,6 +2651,7 @@ function PreviewModal({ sequence, campaignId, leads, onClose, variant = null, ed
         } : {}),
       });
       setPreview(data);
+      setSpinIdx(0);
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -2701,13 +2732,40 @@ function PreviewModal({ sequence, campaignId, leads, onClose, variant = null, ed
             <div className="flex items-center justify-center py-12 text-gray-400">Loading preview…</div>
           )}
           {err && <div className="text-red-600 text-sm">{err}</div>}
-          {preview && !loading && (
+          {preview && !loading && (() => {
+            const spins = preview.spins?.length ? preview.spins : [{ subject: preview.subject, body: preview.body }];
+            const current = spins[Math.min(spinIdx, spins.length - 1)] || spins[0];
+            return (
             <div className="space-y-4">
+              {(preview.variation_count > 1 || spins.length > 1) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-gray-500">
+                    Sample {Math.min(spinIdx, spins.length - 1) + 1} of {spins.length}
+                    {preview.variation_count > 1 ? ` · ${preview.variation_count_capped ? 'more than ' : ''}${preview.variation_count} possible wordings` : ''}
+                  </span>
+                  <Button size="sm" variant="outline" onClick={load}>Spin again</Button>
+                  {spins.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setSpinIdx(idx)}
+                      className={`px-2 py-0.5 text-xs rounded border ${idx === spinIdx ? 'bg-teal-50 border-teal-300 text-teal-800' : 'bg-white border-gray-200 text-gray-600'}`}
+                    >
+                      {idx + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(preview.warnings || []).map((warning) => (
+                <p key={`${warning.code}-${warning.message}`} className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                  {warning.message}
+                </p>
+              ))}
               {/* Subject */}
               <div className="bg-gray-50 rounded-lg px-4 py-3">
                 <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide block mb-1">Subject</span>
                 <p className="font-medium text-gray-800">
-                  {preview.subject || <em className="text-gray-400 font-normal">Reply in thread</em>}
+                  {current.subject || <em className="text-gray-400 font-normal">Reply in thread</em>}
                 </p>
               </div>
               {/* Body */}
@@ -2718,16 +2776,17 @@ function PreviewModal({ sequence, campaignId, leads, onClose, variant = null, ed
                     {/* Rendered in an isolated shadow root so app CSS (Tailwind
                         preflight) cannot distort the email the way a client
                         renders it. */}
-                    <EmailContent html={preview.body} />
+                    <EmailContent html={current.body} />
                   </div>
                 ) : (
                   <pre className="border rounded-lg p-5 bg-gray-50 text-sm whitespace-pre-wrap font-sans text-gray-800">
-                    {preview.body}
+                    {current.body}
                   </pre>
                 )}
               </div>
             </div>
-          )}
+            );
+          })()}
         </div>
 
         {/* Footer: test email + close */}
@@ -3175,6 +3234,7 @@ function CustomEmailEditorModal({ target, campaignId, onClose, onSaved }) {
           </div>
 
           <VariablesGuide />
+          <TemplateHints texts={[subject, body]} />
         </div>
 
         <div className="px-6 py-3 border-t flex justify-end gap-2">
@@ -3446,6 +3506,7 @@ function SequencesTab({ sequences, campaignId, campaign, leads, refresh }) {
                     <label className="block text-sm font-medium text-gray-700 mb-1">Fallback body</label>
                     <textarea className="w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-300 min-h-[120px] font-mono" value={editing.fallback_body || ''} onChange={e => updateEditing({ fallback_body: e.target.value })} placeholder="Write a fallback template to use when composing the custom email per lead" />
                     <VariablesGuide />
+                    <TemplateHints texts={[editing.fallback_subject, editing.fallback_body]} />
                   </div>
                 </>
               ) : (
@@ -3456,7 +3517,7 @@ function SequencesTab({ sequences, campaignId, campaign, leads, refresh }) {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Email Body *</label>
-                    <SequenceBodyEditor value={editing.body} onChange={val => updateEditing({ body: val })} isHtml={editing.is_html ?? false} onIsHtmlChange={v => updateEditing({ is_html: v })} previewText={editing.preview_text ?? ''} onPreviewTextChange={v => updateEditing({ preview_text: v })} isFirstSequence={editing.position === 0} campaign={campaign} required />
+                    <SequenceBodyEditor value={editing.body} onChange={val => updateEditing({ body: val })} isHtml={editing.is_html ?? false} onIsHtmlChange={v => updateEditing({ is_html: v })} previewText={editing.preview_text ?? ''} onPreviewTextChange={v => updateEditing({ preview_text: v })} isFirstSequence={editing.position === 0} campaign={campaign} required extraTexts={[editing.subject]} />
                   </div>
                 </>
               )}
@@ -3542,6 +3603,7 @@ function SequencesTab({ sequences, campaignId, campaign, leads, refresh }) {
                     ) : (
                       <pre className="border rounded-lg p-5 bg-gray-50 text-sm whitespace-pre-wrap font-sans text-gray-800 min-h-[200px]">{selectedSeq.body || '(empty)'}</pre>
                     )}
+                    <TemplateHints texts={[selectedSeq.subject, selectedSeq.body, selectedSeq.preview_text]} />
                   </div>
                 </>
               )}
@@ -3623,6 +3685,8 @@ function SequencesTab({ sequences, campaignId, campaign, leads, refresh }) {
                     <div>
                       <label className="block text-xs font-medium text-gray-600 mb-1">Body *</label>
                       <textarea className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-300 min-h-[120px] font-mono" placeholder="Email body..." value={variantForm.body} onChange={e => setVariantForm(f => ({ ...f, body: e.target.value }))} />
+                      <VariablesGuide />
+                      <TemplateHints texts={[variantForm.subject, variantForm.body, variantForm.preview_text]} />
                     </div>
                     <div className="flex gap-2">
                       <Button size="sm" variant="default" onClick={editingVariant ? saveVariant : createVariant} type="button">
@@ -3659,6 +3723,7 @@ function SequencesTab({ sequences, campaignId, campaign, leads, refresh }) {
                     <label className="block text-sm font-medium text-gray-700 mb-1">Fallback body</label>
                     <textarea className="w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-300 min-h-[120px] font-mono" value={form.fallback_body} onChange={e => setForm(f => ({ ...f, fallback_body: e.target.value }))} placeholder="Write a fallback template to use when composing the custom email per lead" />
                     <VariablesGuide />
+                    <TemplateHints texts={[form.fallback_subject, form.fallback_body]} />
                   </div>
                 </>
               ) : (
@@ -3669,7 +3734,7 @@ function SequencesTab({ sequences, campaignId, campaign, leads, refresh }) {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Email Body *</label>
-                    <SequenceBodyEditor value={form.body} onChange={val => setForm(f => ({ ...f, body: val }))} isHtml={form.is_html} onIsHtmlChange={v => setForm(f => ({ ...f, is_html: v }))} previewText={form.preview_text ?? ''} onPreviewTextChange={v => setForm(f => ({ ...f, preview_text: v }))} isFirstSequence={pos === 0} campaign={campaign} required />
+                    <SequenceBodyEditor value={form.body} onChange={val => setForm(f => ({ ...f, body: val }))} isHtml={form.is_html} onIsHtmlChange={v => setForm(f => ({ ...f, is_html: v }))} previewText={form.preview_text ?? ''} onPreviewTextChange={v => setForm(f => ({ ...f, preview_text: v }))} isFirstSequence={pos === 0} campaign={campaign} required extraTexts={[form.subject]} />
                   </div>
                 </>
               )}

@@ -1514,8 +1514,11 @@ Preview a rendered email for a specific sequence and lead. Template variables ar
 | `sequence_id` | int | Yes | Sequence to preview |
 | `lead_id` | int | No | Lead for variable substitution |
 | `variant_id` | int | No | Preview a specific A/B variant instead of the default content |
+| `spin_count` | int | No | Extra independent `{{random: ...}}` renders, 1–8. Default `1` keeps the original single preview. |
 
-**Response:** `{ "subject": "Hi Alice", "body": "<p>...</p>", "is_html": true, "sequence_position": 1, "variant_label": "B", "tracking_note": "..." }`
+**Response:** `{ "subject": "Hi Alice", "body": "<p>...</p>", "is_html": true, "sequence_position": 1, "variant_label": "B", "tracking_note": "...", "warnings": [], "variation_count": 1, "variation_count_capped": false }`
+
+When `spin_count` is greater than 1, the response also includes `spins`: an array of `{ "subject", "body" }` samples. `subject` and `body` remain the first spin so existing clients keep working.
 
 ### `POST /api/campaigns/{id}/send-test`
 
@@ -1787,6 +1790,8 @@ Example: `Hi {{name}}, I noticed {{company}} is growing fast...`
 ```
 
 Within a single email the same placeholder always resolves to the same option (subject, body, preheader and from-name stay consistent). Inside a `{{random: ...}}` placeholder, escape a literal pipe with `\|`; outside random placeholders a backslash is kept as-is. Unknown placeholders are left untouched.
+
+The colon after `random` is required. Forms such as `{{RANDOM | Hi | Hello}}` or `{Hi|Hello}` are left unchanged. Preview reports those as warnings and can return several independent spins.
 
 ---
 

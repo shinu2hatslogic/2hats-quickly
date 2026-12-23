@@ -302,6 +302,169 @@ def _render_text(
     return "".join(out)
 
 
+_MAX_TEMPLATE_VARIATIONS = 10_000
+_MISPLACED_RANDOM_RE = re.compile(r"^\s*random\b", re.IGNORECASE)
+
+
+def _add_template_warning(
+    warnings: list[dict[str, str]],
+    code: str,
+    message: str,
+    snippet: str | None = None,
+) -> None:
+    item = {"code": code, "message": message}
+    if snippet:
+        item["snippet"] = snippet[:160]
+    if item not in warnings:
+        warnings.append(item)
+
+
+def _scan_classic_spintax(text: str, warnings: list[dict[str, str]]) -> None:
+    """Warn about `{Hi|Hello}` forms, which Quickly leaves unchanged."""
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("{{", i):
+            end = _find_closing_braces(text, i)
+            i = end + 2 if end != -1 else i + 2
+            continue
+        if text[i] == "{":
+            close = text.find("}", i + 1)
+            if close != -1 and "|" in text[i + 1:close] and "{{" not in text[i:close]:
+                snippet = text[i:close + 1]
+                inner = snippet[1:-1]
+                if inner.strip() and not inner.strip().startswith("{"):
+                    _add_template_warning(
+                        warnings,
+                        "classic_spintax",
+                        "Quickly spins {{random: option A | option B}}. "
+                        f"{snippet} is left unchanged.",
+                        snippet,
+                    )
+                i = close + 1
+                continue
+        i += 1
+
+
+def _analyze_template_text(
+    text: str, warnings: list[dict[str, str]], depth: int = 0
+) -> None:
+    if not text or depth > _MAX_RENDER_DEPTH:
+        return
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("{{", i):
+            end = _find_closing_braces(text, i)
+            if end == -1:
+                _add_template_warning(
+                    warnings,
+                    "unbalanced",
+                    "Unclosed {{ ... }} placeholder. It will be sent as literal text.",
+                    text[i:i + 40],
+                )
+                i += 2
+                continue
+            inner = text[i + 2:end]
+            raw = inner.strip()
+            snippet = "{{" + inner + "}}"
+            random_match = _RANDOM_PREFIX_RE.match(raw)
+            if random_match:
+                options = _split_random_options(random_match.group(1))
+                if not options:
+                    _add_template_warning(
+                        warnings,
+                        "empty_random",
+                        "This random placeholder has no options, so it will be sent unchanged. "
+                        "Use {{random: option A | option B}}.",
+                        snippet,
+                    )
+                elif len(options) == 1:
+                    _add_template_warning(
+                        warnings,
+                        "single_random_option",
+                        "This random placeholder has only one option, so every email will use the same wording.",
+                        snippet,
+                    )
+                for option in options:
+                    _analyze_template_text(option, warnings, depth + 1)
+            elif _MISPLACED_RANDOM_RE.match(raw) and "|" in raw:
+                _add_template_warning(
+                    warnings,
+                    "random_syntax",
+                    "Use {{random: option A | option B}}. "
+                    f"{snippet} is missing the colon after random, so it will be sent unchanged.",
+                    snippet,
+                )
+            elif not _FIELD_NAME_RE.match(raw):
+                _analyze_template_text(inner, warnings, depth + 1)
+            i = end + 2
+        else:
+            i += 1
+    _scan_classic_spintax(text, warnings)
+
+
+def _top_level_randoms(text: str) -> list[tuple[str, list[str]]]:
+    found: list[tuple[str, list[str]]] = []
+    if not text:
+        return found
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("{{", i):
+            end = _find_closing_braces(text, i)
+            if end == -1:
+                i += 2
+                continue
+            inner = text[i + 2:end]
+            random_match = _RANDOM_PREFIX_RE.match(inner.strip())
+            if random_match:
+                options = _split_random_options(random_match.group(1))
+                if options:
+                    found.append(("\x00".join(options), options))
+            i = end + 2
+        else:
+            i += 1
+    return found
+
+
+def count_template_variations(*texts: str) -> tuple[int, bool]:
+    """Return possible rendered combinations and whether the count was capped.
+
+    Identical ``{{random: ...}}`` placeholders share one pick, matching
+    ``RenderContext``. Nested randoms are counted inside the chosen branch.
+    """
+    nodes: dict[str, list[str]] = {}
+    for text in texts:
+        for key, options in _top_level_randoms(text or ""):
+            nodes.setdefault(key, options)
+    total = 1
+    capped = False
+    for options in nodes.values():
+        node_vars = 0
+        for option in options:
+            sub, sub_capped = count_template_variations(option)
+            node_vars += sub
+            capped = capped or sub_capped
+        total *= max(node_vars, 1)
+        if total > _MAX_TEMPLATE_VARIATIONS:
+            return _MAX_TEMPLATE_VARIATIONS, True
+    return total, capped
+
+
+def analyze_templates(*texts: str) -> dict[str, Any]:
+    """Inspect templates for spintax mistakes without changing render behaviour."""
+    warnings: list[dict[str, str]] = []
+    for text in texts:
+        _analyze_template_text(text or "", warnings)
+    variation_count, capped = count_template_variations(*texts)
+    return {
+        "warnings": warnings,
+        "variation_count": variation_count,
+        "variation_count_capped": capped,
+    }
+
+
 def render_body(
     body: str,
     lead_data: Dict[str, Any],
